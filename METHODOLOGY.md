@@ -27,14 +27,26 @@ book-value method instead.
 | < 55 | Significant concerns |
 
 ### 2. Fair value
-Average of the methods that apply:
-* **Earnings**: TTM EPS × fair P/E. The fair P/E averages the stock's own historical P/E, the sector-median P/E
-  (after a screener run) and a growth-justified P/E (1.5 × growth).
-* **DCF** (non-financials): last-3-year average FCF, growth fading to terminal growth over 5 years,
-  discounted at the cost of equity, minus net debt.
+* **Earnings method**: TTM EPS × fair P/E. The fair P/E averages:
+  * a growth-justified P/E (1.5 × growth),
+  * the stock's own historical P/E (price ~3 months after each year end ÷ that year's EPS),
+  * the sector-median P/E (after a screener run).
+
+  **Quality businesses** (ROE ≥ 15%, debt/equity < 1, operating cash flow ≥ 70% of profit) never get a fair
+  P/E below **21×**, roughly the long-run Nifty P/E. Other companies have a floor of 10×.
+* **DCF** (non-financials): last-3-year average FCF, growth fading to terminal growth over 5 years, discounted at the
+  cost of equity, minus net debt.
 * **Book value** (financials): BVPS × (ROE − g) / (r − g).
 
-Growth assumed = median of revenue, PAT and EPS CAGR, cut by 20% and capped at 4–20%.
+The two methods are averaged 50/50. If they disagree by more than 2×, quality businesses weight the earnings
+method 70/30 and the app flags the fair value as **uncertain**.
+
+Growth assumed = median of revenue, PAT and EPS CAGR, cut by 20% and capped at 4–20%. When Yahoo has no annual
+EPS (common for Indian stocks), EPS history is worked out as net profit ÷ shares.
+
+**Price implies growth**: the EPS growth per year, for 10 years, that today's price needs in order to earn your
+discount rate if the stock ends at a 20× P/E. Compare it with the growth the company has delivered. When the
+implied figure is far higher, the market is paying for growth that hasn't happened yet.
 
 ### 3. Buy / wait decision
 | Condition | Verdict |

@@ -22,6 +22,7 @@ st.set_page_config(page_title="Stock Advisor — NSE", page_icon="📈", layout=
 
 ROOT = Path(__file__).parent
 UNIVERSE = load_universe(str(ROOT / "data" / "nifty50.csv"))
+MIDCAPS = load_universe(str(ROOT / "data" / "large_midcaps.csv"))
 IST = ZoneInfo("Asia/Kolkata")
 
 # Palette (validated categorical slots + reserved status colours)
@@ -185,14 +186,27 @@ with tab_stock:
             st.plotly_chart(score_chart(sc), width="stretch")
         with right:
             st.markdown("#### Intrinsic value build-up")
-            vt = pd.DataFrame([{"Method": k_, "Value / share": inr(v)} for k_, v in val["methods"].items()])
+            vt = pd.DataFrame([{"Method": k_, "Value / share": inr(v),
+                                "Weight": f"{val['weights'].get(k_, 0)*100:.0f}%"} for k_, v in val["methods"].items()])
             if not vt.empty:
                 st.dataframe(vt, hide_index=True, width="stretch")
             hpe = "—" if not m.get("hist_pe_median") else "%.1f" % m["hist_pe_median"]
             cpe = "—" if not m.get("pe") else "%.1f" % m["pe"]
             fpe = "—" if not val.get("fair_pe") else "%.1f" % val["fair_pe"]
+            if m.get("eps_derived"):
+                st.caption("Yahoo had no annual EPS, so EPS history was worked out as net profit ÷ shares.")
             st.caption(f"Growth assumed: {pct(val['growth_used'])} (historical median, 20% haircut) · "
                        f"fair P/E used: {fpe} · own historical P/E: {hpe} · current P/E: {cpe}")
+            if val.get("warning"):
+                st.warning(val["warning"])
+            ig = val.get("implied_growth")
+            hist_g = sorted(g for g in (m.get("eps_cagr"), m.get("pat_cagr"), m.get("revenue_cagr")) if g is not None)
+            q = st.columns(3)
+            q[0].metric("Price implies EPS growth", "—" if ig is None else f"{ig*100:.0f}% / yr",
+                        help="Growth needed for 10 years so that, at a 20x exit P/E, today's price earns your discount rate")
+            q[1].metric("Growth delivered recently", "—" if not hist_g else f"{hist_g[len(hist_g)//2]*100:.0f}% / yr")
+            q[2].metric("Quality business", "Yes" if m.get("quality") else "No",
+                        help="ROE ≥ 15%, debt/equity < 1, operating cash flow ≥ 70% of profit")
             t = st.columns(3)
             t[0].metric("RSI (14)", "—" if m.get("rsi") is None else f"{m['rsi']:.0f}")
             t[1].metric("vs 200-DMA", "—" if not m.get("dma200") else f"{(m['price']/m['dma200']-1)*100:+.1f}%")
@@ -217,55 +231,73 @@ with tab_stock:
 
 # ---------------------------------------------------------------- tab 2
 with tab_screen:
-    st.markdown("### Stocks at a good valuation today")
-    st.caption("Runs the full framework on every stock in the list. The first run takes 1-3 minutes "
-               "(results are cached for 30 minutes). Governance inputs are neutral here; check them per stock.")
-    s1, s2, s3 = st.columns([2, 1, 1])
-    universe_choice = s1.radio("Universe", ["Nifty 50", "Custom list"], horizontal=True)
-    min_score = s2.slider("Minimum score", 40, 90, 65, 5)
-    max_workers = s3.slider("Parallel requests", 1, 6, 3, help="Lower this if Yahoo rate-limits you.")
+    st.markdown("### Find stocks trading below fair value")
+    st.caption("Runs the full framework on every stock in the chosen list, then lets you filter the results. "
+               "The first run takes 1-2 minutes per 50 stocks; results are cached for 30 minutes, "
+               "so changing filters afterwards is instant. Governance inputs are neutral here; check them per stock.")
+    s1, s2 = st.columns([3, 1])
+    universe_choice = s1.radio("Stock list", ["Nifty 50", "Large & midcaps (64)", "Both (114)", "Custom list"],
+                               horizontal=True)
+    max_workers = s2.slider("Parallel requests", 1, 6, 3, help="Lower this if Yahoo rate-limits you.")
     if universe_choice == "Custom list":
         raw = st.text_area("NSE symbols, comma separated", "ARE&M, EXIDEIND, POLYCAB, DIXON, HAL, PIDILITIND")
-        symbols = [s.strip().upper() for s in raw.split(",") if s.strip()]
+        symbols = [x.strip().upper() for x in raw.split(",") if x.strip()]
     else:
-        symbols = UNIVERSE["symbol"].tolist()
+        parts = []
+        if universe_choice in ("Nifty 50", "Both (114)"):
+            parts.append(UNIVERSE)
+        if universe_choice in ("Large & midcaps (64)", "Both (114)"):
+            parts.append(MIDCAPS)
+        symbols = pd.concat(parts)["symbol"].drop_duplicates().tolist()
 
     if st.button(f"▶ Run screener on {len(symbols)} stocks", type="primary"):
         snaps, failed = {}, []
         bar = st.progress(0.0, text="Fetching data…")
         get_benchmark()
         with ThreadPoolExecutor(max_workers=max_workers) as ex:
-            futs = {ex.submit(get_snapshot, s): s for s in symbols}
+            futs = {ex.submit(get_snapshot, x): x for x in symbols}
             for i, f in enumerate(as_completed(futs), 1):
-                s = futs[f]
+                x = futs[f]
                 try:
                     sn = f.result()
-                    (failed.append(s) if sn.error else snaps.__setitem__(s, sn))
+                    if sn.error:
+                        failed.append(x)
+                    else:
+                        snaps[x] = sn
                 except Exception:
-                    failed.append(s)
+                    failed.append(x)
                 bar.progress(i / len(symbols), text=f"Fetched {i}/{len(symbols)}")
         bar.empty()
 
-        # pass 1: plain metrics -> sector median P/E (peer valuation, factor 23)
-        first = {s: analyze(sn, Governance(), params) for s, sn in snaps.items()}
+        # pass 1: sector median P/E for peer valuation (factor 23)
+        first = {x: analyze(sn, Governance(), params) for x, sn in snaps.items()}
         pe_rows = [(r["metrics"]["sector"], r["metrics"]["pe"]) for r in first.values()
                    if "metrics" in r and r["metrics"].get("pe") and 0 < r["metrics"]["pe"] < 150]
-        sector_pe = pd.DataFrame(pe_rows, columns=["sector", "pe"]).groupby("sector")["pe"].median().to_dict() if pe_rows else {}
+        sector_pe = (pd.DataFrame(pe_rows, columns=["sector", "pe"]).groupby("sector")["pe"].median().to_dict()
+                     if pe_rows else {})
         st.session_state["sector_pe"] = sector_pe
 
         rows = []
-        for s, sn in snaps.items():
+        for x, sn in snaps.items():
             r = analyze(sn, Governance(), params, sector_pe.get(sn.info.get("sector")))
             if "error" in r:
-                failed.append(s)
+                failed.append(x)
                 continue
-            m, rec, sc = r["metrics"], r["rec"], r["score"]
-            rows.append({"Symbol": s, "Company": m["name"], "Sector": m["sector"], "Price": m["price"],
-                         "Fair value": rec.get("fair_value"), "Upside %": None if rec.get("upside") is None else rec["upside"] * 100,
-                         "Buy below": rec.get("entry_price"), "P/E": m.get("pe"), "Hist P/E": m.get("hist_pe_median"),
+            m, rec, sc, v = r["metrics"], r["rec"], r["score"], r["valuation"]
+            hist = sorted(g for g in (m.get("eps_cagr"), m.get("pat_cagr"), m.get("revenue_cagr")) if g is not None)
+            fv, eb = rec.get("fair_value"), rec.get("entry_price")
+            rows.append({"Symbol": x, "Company": m["name"], "Sector": m["sector"], "Price": m["price"],
+                         "Fair value": fv, "Upside %": None if rec.get("upside") is None else rec["upside"] * 100,
+                         "Buy below": eb,
+                         "Below fair value": bool(fv and m["price"] <= fv),
+                         "Below buy price": bool(eb and m["price"] <= eb),
+                         "Price implies growth %": None if v.get("implied_growth") is None else v["implied_growth"] * 100,
+                         "Past growth %": hist[len(hist) // 2] * 100 if hist else None,
+                         "P/E": m.get("pe"), "Hist P/E": m.get("hist_pe_median"),
                          "Sector P/E": sector_pe.get(m["sector"]), "ROE %": None if m.get("roe") is None else m["roe"] * 100,
                          "RSI": m.get("rsi"), "Score": sc["total"], "Verdict": rec["verdict"],
-                         "Red flags": len(rec.get("flags", []))})
+                         "Quality": m.get("quality", False), "Red flags": len(rec.get("flags", [])),
+                         "Fair value uncertain": bool(v.get("warning"))})
         st.session_state["screen"] = pd.DataFrame(rows)
         st.session_state["screen_failed"] = failed
         st.session_state["screen_time"] = datetime.now(IST)
@@ -273,23 +305,62 @@ with tab_screen:
     df = st.session_state.get("screen")
     if df is not None and not df.empty:
         st.caption(f"Last run {st.session_state['screen_time']:%d %b %Y %H:%M} IST · {len(df)} stocks analysed")
-        good = df[(df["Score"] >= min_score) & (df["Upside %"] > 0) & (df["Red flags"] == 0)
-                  & df["Verdict"].isin(["BUY NOW", "BUY IN TRANCHES", "ACCUMULATE", "ACCUMULATE ON DIPS"])]
-        good = good.sort_values(["Upside %", "Score"], ascending=False)
-        st.markdown(f"#### ✅ Good valuation today ({len(good)})")
+        k = st.columns(3)
+        k[0].metric("Stocks analysed", len(df))
+        k[1].metric("Below fair value", int(df["Below fair value"].sum()))
+        k[2].metric("Below buy price (with margin of safety)", int(df["Below buy price"].sum()))
+
+        st.markdown("#### Filters")
+        f1, f2, f3 = st.columns([2, 1, 1])
+        show = f1.radio("Show", ["Below fair value", "Below buy price (margin of safety)", "All stocks"], horizontal=True)
+        min_score = f2.slider("Minimum score", 0, 90, 55, 5)
+        min_up = f3.slider("Minimum upside to fair value (%)", 0, 50, 0, 5)
+        f4, f5, f6 = st.columns([2, 1, 1])
+        sectors = sorted(df["Sector"].dropna().unique())
+        pick_sec = f4.multiselect("Sectors (empty = all)", sectors)
+        no_flags = f5.checkbox("Hide stocks with red flags", True)
+        quality_only = f6.checkbox("Quality businesses only", False,
+                                   help="ROE ≥ 15%, debt/equity < 1, operating cash flow ≥ 70% of profit")
+        sure_only = f6.checkbox("Hide uncertain fair values", False,
+                                help="Hides stocks where the earnings and cash-flow methods disagree by more than 2x")
+
+        view = df.copy()
+        if show == "Below fair value":
+            view = view[view["Below fair value"]]
+        elif show.startswith("Below buy price"):
+            view = view[view["Below buy price"]]
+        view = view[(view["Score"].fillna(0) >= min_score)]
+        if min_up > 0 or show != "All stocks":
+            view = view[view["Upside %"].fillna(-999) >= min_up]
+        if pick_sec:
+            view = view[view["Sector"].isin(pick_sec)]
+        if no_flags:
+            view = view[view["Red flags"] == 0]
+        if quality_only:
+            view = view[view["Quality"]]
+        if sure_only:
+            view = view[~view["Fair value uncertain"]]
+        view = view.sort_values(["Upside %", "Score"], ascending=False, na_position="last")
+
+        st.markdown(f"#### {len(view)} stocks match")
+        cols = ["Symbol", "Company", "Sector", "Price", "Fair value", "Upside %", "Buy below", "Score", "Verdict",
+                "Price implies growth %", "Past growth %", "P/E", "Hist P/E", "Sector P/E", "ROE %", "RSI",
+                "Quality", "Red flags", "Fair value uncertain"]
         fmt = {"Price": "₹{:,.0f}", "Fair value": "₹{:,.0f}", "Buy below": "₹{:,.0f}", "Upside %": "{:+.1f}",
-               "P/E": "{:.1f}", "Hist P/E": "{:.1f}", "Sector P/E": "{:.1f}", "ROE %": "{:.1f}", "RSI": "{:.0f}", "Score": "{:.0f}"}
-        if good.empty:
-            st.info("No stock passes every filter right now. Lower the minimum score or check the full table.")
+               "Price implies growth %": "{:.0f}", "Past growth %": "{:.0f}", "P/E": "{:.1f}", "Hist P/E": "{:.1f}",
+               "Sector P/E": "{:.1f}", "ROE %": "{:.1f}", "RSI": "{:.0f}", "Score": "{:.0f}"}
+        if view.empty:
+            st.info("No stock matches these filters. Try 'All stocks' or lower the minimum score.")
         else:
-            st.dataframe(good.style.format(fmt, na_rep="—"), hide_index=True, width="stretch")
-        st.markdown("#### All stocks")
-        st.dataframe(df.sort_values("Score", ascending=False).style.format(fmt, na_rep="—"),
-                     hide_index=True, width="stretch", height=520)
-        st.download_button("⬇ Download CSV", df.to_csv(index=False).encode(), "screener.csv", "text/csv")
+            st.dataframe(view[cols].style.format(fmt, na_rep="—"), hide_index=True, width="stretch",
+                         height=min(640, 38 + 35 * len(view)))
+        st.caption("Read 'Price implies growth %' against 'Past growth %': when the first is far higher, the "
+                   "market expects much faster growth than the company has delivered. "
+                   "Open any symbol in the 'Analyse a stock' tab for the full breakdown.")
+        st.download_button("⬇ Download filtered list (CSV)", view[cols].to_csv(index=False).encode(),
+                           "below_fair_value.csv", "text/csv")
         if st.session_state.get("screen_failed"):
-            st.warning("No data for: " + ", ".join(st.session_state["screen_failed"]))
-        st.caption("Tip: after a screener run, the single-stock page also scores P/E against the sector median.")
+            st.warning("No data for: " + ", ".join(sorted(set(st.session_state["screen_failed"]))))
 
 
 # ---------------------------------------------------------------- tab 3

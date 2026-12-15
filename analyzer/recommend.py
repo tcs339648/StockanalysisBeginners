@@ -30,6 +30,23 @@ def red_flags(m: dict, gov: Governance, val: dict) -> list[str]:
     return flags
 
 
+def growth_check(m: dict, val: dict) -> list[str]:
+    ig = val.get("implied_growth")
+    if ig is None:
+        return []
+    hist = [g for g in (m.get("eps_cagr"), m.get("pat_cagr"), m.get("revenue_cagr")) if g is not None]
+    h = sorted(hist)[len(hist) // 2] if hist else None
+    line = f"Today's price implies about {ig*100:.0f}% EPS growth a year for 10 years"
+    if h is None:
+        return [line + "."]
+    line += f"; the company has delivered about {h*100:.0f}% a year recently."
+    if ig > h + 0.05:
+        line += " The market is pricing in much faster growth than history."
+    elif ig < h - 0.03:
+        line += " That is a modest expectation for this company."
+    return [line]
+
+
 def recommend(m: dict, val: dict, score: dict, gov: Governance) -> dict:
     price = m["price"]
     total = score.get("total")
@@ -105,6 +122,9 @@ def recommend(m: dict, val: dict, score: dict, gov: Governance) -> dict:
 
     if quality:
         reasons.append("Score ≥ 80 with no red flags, so fair value (no extra margin of safety) is used as the entry price.")
+    reasons += growth_check(m, val)
+    if val.get("warning"):
+        reasons.append("⚠ " + val["warning"])
     reasons += [f"⚠ {f}" for f in flags]
     out["reasons"] = reasons
 

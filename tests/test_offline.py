@@ -46,5 +46,44 @@ def test_red_flag_avoid():
     assert r["rec"]["verdict"] == "AVOID"
 
 
+
+def asianpaints_like():
+    """Flat profits, Yahoo EPS row missing, history of ~55-60x P/E, high ROE."""
+    s = fake_snapshot()
+    years = s.income.columns
+    ni = pd.Series([4100, 5460, 3700, 4000], index=years) * 1e7
+    rev = pd.Series([34500, 35400, 33900, 34800], index=years) * 1e7
+    s.income = pd.DataFrame({"Total Revenue": rev, "Net Income": ni, "Operating Income": rev * 0.18,
+                             "EBIT": rev * 0.18, "Interest Expense": rev * 0.006}).T     # no EPS row
+    sh = pd.Series([95.9e7] * 4, index=years)
+    s.balance = pd.DataFrame({"Stockholders Equity": pd.Series([16000, 18500, 19000, 20000], index=years) * 1e7,
+                              "Total Assets": pd.Series([28000, 31000, 32000, 33000], index=years) * 1e7,
+                              "Current Liabilities": pd.Series([8000, 8500, 8800, 9000], index=years) * 1e7,
+                              "Total Debt": pd.Series([1500] * 4, index=years) * 1e7,
+                              "Cash And Cash Equivalents": pd.Series([3000] * 4, index=years) * 1e7,
+                              "Ordinary Shares Number": sh}).T
+    s.cashflow = pd.DataFrame({"Free Cash Flow": pd.Series([2500, 4000, 3500, 3600], index=years) * 1e7,
+                               "Operating Cash Flow": ni * 1.1}).T
+    # price path giving ~55-60x P/E at each year end, now 2611
+    idx = s.history.index
+    eps_hist = (ni / sh).reindex(idx, method="ffill").bfill()
+    px = (eps_hist * 58).to_numpy().copy()
+    px[-1] = 2611.2
+    s.history = s.history.assign(Close=px, High=px * 1.01, Low=px * 0.99)
+    s.info.update({"currentPrice": 2611.2, "trailingEps": 41.7, "sharesOutstanding": 95.9e7, "sector": "Basic Materials",
+                   "bookValue": 208, "marketCap": 2611.2 * 95.9e7, "targetMeanPrice": 2500, "forwardPE": 55})
+    return s
+
+
+def test_asianpaints_like():
+    r = analyze(asianpaints_like())
+    v, m = r["valuation"], r["metrics"]
+    print("AP-like: hist PE", round(m["hist_pe_median"] or 0, 1), "quality", m["quality"], "fair PE", round(v["fair_pe"], 1),
+          {k: round(x) for k, x in v["methods"].items()}, "fair", round(v["fair_value"]), "implied g",
+          round(v["implied_growth"] * 100, 1), r["rec"]["verdict"])
+    print("  ", r["rec"]["headline"]); [print("   -", x) for x in r["rec"]["reasons"]]
+    assert m["hist_pe_median"] and v["fair_value"] > 1000
+
+
 if __name__ == "__main__":
-    test_pipeline_runs(); test_red_flag_avoid(); print("OK")
+    test_pipeline_runs(); test_red_flag_avoid(); test_asianpaints_like(); print("OK")

@@ -111,6 +111,19 @@ def compute_metrics(snap: Snapshot) -> dict:
     ebit = _row(inc, "EBIT", "Operating Income")
     interest = _row(inc, "Interest Expense", "Interest Expense Non Operating")
 
+    # Yahoo often omits annual EPS for Indian stocks: derive it from net profit / share count
+    if (eps is None or len(eps) < 2) and net_income is not None:
+        sh_series = _row(bal, "Ordinary Shares Number", "Share Issued")
+        if sh_series is not None:
+            common = net_income.index.intersection(sh_series.index)
+            if len(common) >= 2:
+                eps = (net_income[common] / sh_series[common]).dropna()
+        if (eps is None or len(eps) < 2) and shares:
+            eps = net_income / shares
+        m["eps_derived"] = True
+    else:
+        m["eps_derived"] = False
+
     m["revenue_cagr"] = cagr(revenue)
     m["pat_cagr"] = cagr(net_income)
     m["eps_cagr"] = cagr(eps)
@@ -249,5 +262,10 @@ def compute_metrics(snap: Snapshot) -> dict:
     else:
         m["nifty_6m"] = m["relative_strength"] = None
     m["beta"] = _num(info.get("beta"))
+    # "quality" franchise: high ROE, modest debt, profits backed by cash
+    roe_ok = m.get("roe") is not None and m["roe"] >= 0.15
+    debt_ok = m["is_financial"] or m.get("debt_to_equity") is None or m["debt_to_equity"] < 1.0
+    cash_ok = m["is_financial"] or m.get("ocf_to_pat") is None or m["ocf_to_pat"] >= 0.7
+    m["quality"] = bool(roe_ok and debt_ok and cash_ok)
     _ = recent
     return m
