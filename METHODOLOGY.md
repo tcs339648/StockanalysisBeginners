@@ -32,17 +32,17 @@ book-value method instead.
   * the stock's own historical P/E (price ~3 months after each year end ÷ that year's EPS),
   * the sector-median P/E (after a screener run).
 
-  **Quality businesses** (ROE ≥ 15%, debt/equity < 1, operating cash flow ≥ 70% of profit) never get a fair
+  **Quality businesses** (ROE ≥ 15%, debt/equity < 1, operating cash flow ≥ 70% of profit; for banks and NBFCs ROE ≥ 14% or ROA ≥ 1.5%) never get a fair
   P/E below **21×**, roughly the long-run Nifty P/E. Other companies have a floor of 10×.
 * **DCF** (non-financials): last-3-year average FCF, growth fading to terminal growth over 5 years, discounted at the
   cost of equity, minus net debt.
-* **Book value** (financials): BVPS × (ROE − g) / (r − g).
+* **Book value** (financials): BVPS × (ROE − g) / (r − g), where g = ROE × share of profit retained (sustainable growth), kept between 5% and r − 1.5%.
 
 The two methods are averaged 50/50. If they disagree by more than 2×, quality businesses weight the earnings
 method 70/30 and the app flags the fair value as **uncertain**.
 
 Growth assumed = median of revenue, PAT and EPS CAGR, cut by 20% and capped at 4–20%. When Yahoo has no annual
-EPS (common for Indian stocks), EPS history is worked out as net profit ÷ shares.
+EPS (common for Indian stocks), EPS history is worked out as net profit ÷ shares. Old EPS and share counts are adjusted for splits and bonus issues, because Yahoo adjusts past prices but not past EPS.
 
 **Price implies growth**: the EPS growth per year, for 10 years, that today's price needs in order to earn your
 discount rate if the stock ends at a 20× P/E. Compare it with the growth the company has delivered. When the

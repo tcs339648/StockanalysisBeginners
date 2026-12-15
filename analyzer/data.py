@@ -28,6 +28,7 @@ class Snapshot:
     balance: pd.DataFrame = field(default_factory=pd.DataFrame)
     cashflow: pd.DataFrame = field(default_factory=pd.DataFrame)
     benchmark: pd.Series = field(default_factory=pd.Series)         # Nifty 50 close
+    splits: pd.Series = field(default_factory=pd.Series)            # splits & bonus issues (ratio)
     error: str | None = None
 
 
@@ -76,6 +77,13 @@ def fetch_snapshot(symbol: str, benchmark: pd.Series | None = None) -> Snapshot:
                     setattr(snap, name, df)
             except Exception:
                 pass
+        try:
+            sp = t.splits
+            if sp is not None and len(sp):
+                sp.index = sp.index.tz_localize(None)
+                snap.splits = sp[sp > 0]
+        except Exception:
+            pass
         snap.benchmark = benchmark if benchmark is not None else pd.Series(dtype=float)
     except Exception as e:
         snap.error = f"{ysym}: {e}"

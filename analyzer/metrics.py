@@ -87,6 +87,19 @@ def historical_pe(history: pd.DataFrame, eps: pd.Series | None) -> list[float]:
     return out
 
 
+def split_factor(dates, splits: pd.Series | None) -> pd.Series:
+    """Cumulative split/bonus ratio after each date (Yahoo adjusts prices, not statement EPS).
+    A 1:1 bonus shows up as a 2.0 split: EPS before it must be halved to compare with prices."""
+    f = pd.Series(1.0, index=dates)
+    if splits is None or len(splits) == 0:
+        return f
+    for dt in dates:
+        later = splits[splits.index > pd.Timestamp(dt)]
+        if len(later):
+            f[dt] = float(later.prod())
+    return f
+
+
 def compute_metrics(snap: Snapshot) -> dict:
     info, hist = snap.info, snap.history
     inc, bal, cf = snap.income, snap.balance, snap.cashflow
@@ -123,6 +136,10 @@ def compute_metrics(snap: Snapshot) -> dict:
         m["eps_derived"] = True
     else:
         m["eps_derived"] = False
+
+    splits = getattr(snap, "splits", None)
+    if eps is not None and len(eps):
+        eps = eps / split_factor(eps.index, splits)   # put old EPS on today's share basis
 
     m["revenue_cagr"] = cagr(revenue)
     m["pat_cagr"] = cagr(net_income)
@@ -202,6 +219,8 @@ def compute_metrics(snap: Snapshot) -> dict:
     m["payout_ratio"] = _num(info.get("payoutRatio"))
 
     shares_series = _row(bal, "Ordinary Shares Number", "Share Issued")
+    if shares_series is not None and len(shares_series):
+        shares_series = shares_series * split_factor(shares_series.index, splits)   # bonus isn't dilution
     m["share_dilution"] = cagr(shares_series) if shares_series is not None and len(shares_series) > 1 else None
 
     # ---- 2. Valuation -------------------------------------------------------
@@ -263,7 +282,10 @@ def compute_metrics(snap: Snapshot) -> dict:
         m["nifty_6m"] = m["relative_strength"] = None
     m["beta"] = _num(info.get("beta"))
     # "quality" franchise: high ROE, modest debt, profits backed by cash
-    roe_ok = m.get("roe") is not None and m["roe"] >= 0.15
+    if m["is_financial"]:   # banks: ROE >= 14% or ROA >= 1.5%
+        roe_ok = (m.get("roe") is not None and m["roe"] >= 0.14) or (m.get("roa") is not None and m["roa"] >= 0.015)
+    else:
+        roe_ok = m.get("roe") is not None and m["roe"] >= 0.15
     debt_ok = m["is_financial"] or m.get("debt_to_equity") is None or m["debt_to_equity"] < 1.0
     cash_ok = m["is_financial"] or m.get("ocf_to_pat") is None or m["ocf_to_pat"] >= 0.7
     m["quality"] = bool(roe_ok and debt_ok and cash_ok)

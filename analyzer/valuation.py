@@ -2,7 +2,7 @@
 
     1. Earnings method : EPS (TTM) x fair P/E
     2. DCF             : 2-stage free-cash-flow model (non-financial companies)
-    3. Book method     : BVPS x justified P/B = (ROE - g) / (r - g)  (banks / NBFCs / insurers)
+    3. Book method     : BVPS x justified P/B = (ROE - g) / (r - g), g = ROE x retention  (banks / NBFCs / insurers)
 
 Plus a reverse check: the EPS growth the current price implies (implied_growth).
 All assumptions are parameters so the app can show sliders.
@@ -78,7 +78,10 @@ def book_value_method(m: dict, p: ValuationParams) -> float | None:
     bvps, roe = m.get("bvps"), m.get("roe")
     if not bvps or roe is None:
         return None
-    g = min(0.08, p.discount_rate - 0.02)
+    # sustainable growth = ROE x retention (share of profit kept), kept below the discount rate
+    payout = m.get("payout_ratio")
+    retention = 1 - (_clamp(payout, 0.0, 0.9) if payout is not None else 0.3)
+    g = _clamp(roe * retention, 0.05, p.discount_rate - 0.015)
     return bvps * _clamp((roe - g) / (p.discount_rate - g), 0.5, 6.0)
 
 
