@@ -17,6 +17,7 @@ from analyzer.data import fetch_benchmark, fetch_snapshot, load_universe, to_yah
 from analyzer.explain import (GLOSSARY, LIGHT, READINESS, explain_flag, friendly, investment_plan,
                               plain_summary, returns_vs_index, size_liquidity_warnings)
 from analyzer.pipeline import analyze
+from analyzer.portfolio import holding_signal, parse_holdings, suggest_buys, tax_if_sold, template_csv
 from analyzer.scoring import WEIGHTS, Governance, score_band
 from analyzer.valuation import ValuationParams
 
@@ -85,7 +86,8 @@ st.sidebar.markdown("---")
 st.sidebar.caption("Screening aid only, not investment advice. Verify with annual reports, "
                    "shareholding filings and a SEBI-registered adviser before investing.")
 
-tab_stock, tab_screen, tab_learn = st.tabs(["🔍 Check a stock", "📊 Find bargains", "📘 Learn the basics"])
+tab_stock, tab_pf, tab_screen, tab_learn = st.tabs(["🔍 Check a stock", "💼 My portfolio", "📊 Find bargains",
+                                                   "📘 Learn the basics"])
 
 
 # ---------------------------------------------------------------- helpers
@@ -147,6 +149,61 @@ def score_chart(sc):
     fig.update_layout(height=320, margin=dict(l=10, r=30, t=10, b=10), xaxis=dict(range=[0, 10.8], title="Score / 10",
                       gridcolor="#eeeeee"), plot_bgcolor="white", bargap=0.35)
     return fig
+
+
+def run_screener(symbols: list[str], max_workers: int = 3):
+    """Fetch + analyse every symbol; store the table in session_state."""
+    snaps, failed = {}, []
+    bar = st.progress(0.0, text="Fetching data…")
+    get_benchmark()
+    with ThreadPoolExecutor(max_workers=max_workers) as ex:
+        futs = {ex.submit(get_snapshot, x): x for x in symbols}
+        for i, f in enumerate(as_completed(futs), 1):
+            x = futs[f]
+            try:
+                sn = f.result()
+                if sn.error:
+                    failed.append(x)
+                else:
+                    snaps[x] = sn
+            except Exception:
+                failed.append(x)
+            bar.progress(i / len(symbols), text=f"Fetched {i}/{len(symbols)}")
+    bar.empty()
+
+    first = {x: analyze(sn, Governance(), params) for x, sn in snaps.items()}
+    pe_rows = [(r["metrics"]["sector"], r["metrics"]["pe"]) for r in first.values()
+               if "metrics" in r and r["metrics"].get("pe") and 0 < r["metrics"]["pe"] < 150]
+    sector_pe = (pd.DataFrame(pe_rows, columns=["sector", "pe"]).groupby("sector")["pe"].median().to_dict()
+                 if pe_rows else {})
+    st.session_state["sector_pe"] = sector_pe
+
+    rows = []
+    for x, sn in snaps.items():
+        r = analyze(sn, Governance(), params, sector_pe.get(sn.info.get("sector")))
+        if "error" in r:
+            failed.append(x)
+            continue
+        m, rec, sc, v = r["metrics"], r["rec"], r["score"], r["valuation"]
+        hist = sorted(g for g in (m.get("eps_cagr"), m.get("pat_cagr"), m.get("revenue_cagr")) if g is not None)
+        fv, eb = rec.get("fair_value"), rec.get("entry_price")
+        ck, cl = friendly(rec["verdict"])
+        rows.append({"Symbol": x, "Company": m["name"], "Sector": m["sector"], "Price": m["price"],
+                     "Fair value": fv, "Upside %": None if rec.get("upside") is None else rec["upside"] * 100,
+                     "Buy below": eb, "Call": f"{LIGHT[ck][1]} {cl}",
+                     "Below fair value": bool(fv and m["price"] <= fv),
+                     "Below buy price": bool(eb and m["price"] <= eb),
+                     "Price implies growth %": None if v.get("implied_growth") is None else v["implied_growth"] * 100,
+                     "Past growth %": hist[len(hist) // 2] * 100 if hist else None,
+                     "P/E": m.get("pe"), "Hist P/E": m.get("hist_pe_median"),
+                     "Sector P/E": sector_pe.get(m["sector"]), "ROE %": None if m.get("roe") is None else m["roe"] * 100,
+                     "RSI": m.get("rsi"), "Score": sc["total"], "Verdict": rec["verdict"],
+                     "Quality": m.get("quality", False), "Red flags": len(rec.get("flags", [])),
+                     "Fair value uncertain": bool(v.get("warning"))})
+    st.session_state["screen"] = pd.DataFrame(rows)
+    st.session_state["screen_failed"] = failed
+    st.session_state["screen_time"] = datetime.now(IST)
+
 
 
 # ---------------------------------------------------------------- tab 1: check a stock
@@ -317,6 +374,181 @@ with tab_stock:
                        "geographic concentration, contingent liabilities, quarterly FII/DII/MF holding changes.")
 
 
+# ---------------------------------------------------------------- tab: my portfolio
+SIG_ICON = {"Add more": "🟢", "Hold": "🔵", "Hold, review": "🟡", "Trim": "🟠", "Review for exit": "🔴"}
+
+
+def sector_bar(sw: dict):
+    items = sorted(sw.items(), key=lambda x: x[1])
+    fig = go.Figure(go.Bar(x=[v * 100 for _, v in items], y=[k for k, _ in items], orientation="h",
+                           marker=dict(color=C_PRICE, cornerradius=4), text=[f"{v*100:.0f}%" for _, v in items],
+                           textposition="outside", hovertemplate="%{y}: %{x:.1f}%<extra></extra>"))
+    fig.update_layout(height=max(220, 34 * len(items) + 60), margin=dict(l=10, r=40, t=10, b=10),
+                      xaxis=dict(title="% of portfolio value", gridcolor="#eeeeee",
+                                 range=[0, max(v for _, v in items) * 100 * 1.2]),
+                      plot_bgcolor="white", bargap=0.35)
+    return fig
+
+
+with tab_pf:
+    st.markdown("### Review my portfolio")
+    st.caption("Upload the holdings file you download from your broker (Zerodha, Groww, Upstox, Angel One and most "
+               "others work). Only the stock, quantity and average price are used. The file is read while you use "
+               "the app and is not saved anywhere. Remove your client ID or PAN first if you prefer.")
+    u1, u2 = st.columns([3, 1])
+    up = u1.file_uploader("Holdings file (CSV or Excel)", type=["csv", "xlsx", "xls", "txt"])
+    u2.download_button("⬇ Blank template", template_csv(), "holdings_template.csv", "text/csv",
+                       help="Fill this in by hand if your broker's file doesn't work.")
+
+    if up is not None and st.session_state.get("pf_file") != (up.name, up.size):
+        hold, notes = parse_holdings(up.getvalue(), up.name, ALL_STOCKS)
+        hold["Held over 1 year?"] = False
+        st.session_state.update(pf_file=(up.name, up.size), pf_hold=hold, pf_notes=notes, pf_result=None)
+
+    hold = st.session_state.get("pf_hold")
+    if hold is not None:
+        for n_ in st.session_state.get("pf_notes", []):
+            st.warning(n_)
+        st.markdown("**Check your holdings.** Fix any symbol, add buy prices, and tick the stocks you've held for "
+                    "more than a year (used only for the tax estimate).")
+        edited = st.data_editor(hold, num_rows="dynamic", hide_index=True, width="stretch", key="pf_editor",
+                                column_config={"Qty": st.column_config.NumberColumn(min_value=0, step=1),
+                                               "Avg price": st.column_config.NumberColumn("Avg buy price (₹)", min_value=0),
+                                               "Held over 1 year?": st.column_config.CheckboxColumn()})
+        if st.button("▶ Analyse my portfolio", type="primary"):
+            rows_in = edited[(edited["Symbol"].astype(str).str.strip() != "") & (edited["Qty"].fillna(0) > 0)]
+            syms = rows_in["Symbol"].astype(str).str.upper().str.strip().tolist()
+            bar = st.progress(0.0, text="Fetching your stocks…")
+            get_benchmark()
+            snaps = {}
+            with ThreadPoolExecutor(max_workers=3) as ex:
+                futs = {ex.submit(get_snapshot, x): x for x in syms}
+                for i, f in enumerate(as_completed(futs), 1):
+                    try:
+                        snaps[futs[f]] = f.result()
+                    except Exception:
+                        pass
+                    bar.progress(i / max(len(syms), 1), text=f"Fetched {i}/{len(syms)}")
+            bar.empty()
+            peers = st.session_state.get("sector_pe", {})
+            res_rows, failed = [], []
+            for _, h in rows_in.iterrows():
+                sym = str(h["Symbol"]).upper().strip()
+                sn = snaps.get(sym)
+                if sn is None or sn.error:
+                    failed.append(sym)
+                    continue
+                r = analyze(sn, Governance(), params, peers.get(sn.info.get("sector")))
+                res_rows.append({"sym": sym, "h": h, "r": r})
+            total_value = sum(x["r"]["metrics"]["price"] * float(x["h"]["Qty"]) for x in res_rows)
+            out = []
+            for x in res_rows:
+                m, rec, v, h = x["r"]["metrics"], x["r"]["rec"], x["r"]["valuation"], x["h"]
+                qty, avg = float(h["Qty"]), (float(h["Avg price"]) if pd.notna(h["Avg price"]) else None)
+                value = m["price"] * qty
+                w = value / total_value if total_value else 0
+                sig, why = holding_signal(m["price"], rec, w, bool(v.get("warning")))
+                tax, tax_note = tax_if_sold(m["price"], avg, qty, bool(h.get("Held over 1 year?")))
+                out.append({"Signal": f"{SIG_ICON.get(sig, '')} {sig}", "Stock": m["name"], "Symbol": x["sym"],
+                            "Sector": m["sector"], "Qty": qty, "Avg buy": avg, "Price": m["price"], "Value": value,
+                            "Weight %": w * 100,
+                            "P&L": None if avg is None else (m["price"] - avg) * qty,
+                            "P&L %": None if not avg else (m["price"] / avg - 1) * 100,
+                            "Fair value": rec.get("fair_value"), "Buy below": rec.get("entry_price"),
+                            "Score": x["r"]["score"]["total"], "Why": why,
+                            "Tax if sold now": tax, "Tax note": tax_note, "_sig": sig})
+            st.session_state["pf_result"] = (pd.DataFrame(out), failed, datetime.now(IST))
+
+    res = st.session_state.get("pf_result")
+    if res:
+        pdf, failed, when = res
+        if failed:
+            st.warning("No data for: " + ", ".join(failed) + ". Check these symbols on nseindia.com.")
+        if not pdf.empty:
+            st.caption(f"Analysed {when:%d %b %Y %H:%M} IST with live prices.")
+            inv = (pdf["Avg buy"] * pdf["Qty"]).sum(min_count=1)
+            val_now = pdf["Value"].sum()
+            k = st.columns(4)
+            k[0].metric("Current value", inr(val_now))
+            k[1].metric("Invested", inr(inv) if pd.notna(inv) else "—")
+            if pd.notna(inv) and inv:
+                k[2].metric("Profit / loss", inr(val_now - inv), f"{(val_now/inv-1)*100:+.1f}%")
+            counts = pdf["_sig"].value_counts()
+            k[3].metric("Signals", " · ".join(f"{SIG_ICON.get(s_, '')}{c}" for s_, c in counts.items()))
+
+            st.markdown("#### What the framework says about each holding")
+            order = {"Review for exit": 0, "Trim": 1, "Add more": 2, "Hold, review": 3, "Hold": 4}
+            show = pdf.assign(_o=pdf["_sig"].map(order)).sort_values(["_o", "Weight %"], ascending=[True, False])
+            cols = ["Signal", "Stock", "Weight %", "Price", "Avg buy", "P&L %", "Fair value", "Buy below", "Why"]
+            if not beginner:
+                cols += ["Score", "Qty", "Value", "P&L", "Tax if sold now", "Tax note", "Sector"]
+            fmt = {"Weight %": "{:.1f}", "Price": "₹{:,.0f}", "Avg buy": "₹{:,.0f}", "P&L %": "{:+.1f}",
+                   "Fair value": "₹{:,.0f}", "Buy below": "₹{:,.0f}", "Score": "{:.0f}", "Qty": "{:,.0f}",
+                   "Value": "₹{:,.0f}", "P&L": "₹{:,.0f}", "Tax if sold now": "₹{:,.0f}"}
+            st.dataframe(show[cols].style.format({c_: f_ for c_, f_ in fmt.items() if c_ in cols}, na_rep="—"),
+                         hide_index=True, width="stretch", height=min(600, 38 + 35 * len(show)))
+            st.caption("🟢 Add more · 🔵 Hold · 🟡 Hold but review · 🟠 Trim · 🔴 Review for exit. "
+                       "Before selling, check the tax: gains on shares held 12 months or less are taxed at 20%; "
+                       "after 12 months at 12.5%, with the first ₹1.25 lakh of long-term gains each year tax-free "
+                       "(plus surcharge and 4% cess). Selling a loss-making stock can offset gains elsewhere.")
+            if beginner:
+                with st.expander("Tax if you sold today (estimate)"):
+                    st.dataframe(show[["Stock", "P&L", "Tax if sold now", "Tax note"]].style.format(
+                        {"P&L": "₹{:,.0f}", "Tax if sold now": "₹{:,.0f}"}, na_rep="—"), hide_index=True, width="stretch")
+
+            # ---- diversification
+            sw = (pdf.groupby("Sector")["Value"].sum() / val_now).to_dict()
+            st.markdown("#### How your money is spread")
+            d1, d2 = st.columns([3, 2])
+            d1.plotly_chart(sector_bar(sw), width="stretch")
+            with d2:
+                big_stock = pdf.sort_values("Weight %", ascending=False).iloc[0]
+                big_sec = max(sw.items(), key=lambda x: x[1])
+                msgs = []
+                if big_stock["Weight %"] > 15:
+                    msgs.append(f"**{big_stock['Stock']}** is {big_stock['Weight %']:.0f}% of your portfolio. "
+                                "One bad result could hurt a lot.")
+                if big_sec[1] > 0.30:
+                    msgs.append(f"**{big_sec[0]}** is {big_sec[1]*100:.0f}% of your money. A sector slowdown would hit you hard.")
+                if len(pdf) < 8:
+                    msgs.append(f"You hold {len(pdf)} stocks. 10-20 across different sectors usually spreads risk better, "
+                                "or use an index fund for the core.")
+                if len(sw) <= 3:
+                    msgs.append(f"Only {len(sw)} sector(s). Look at the ideas below for other sectors.")
+                for mm in msgs or ["Your portfolio is reasonably spread across stocks and sectors."]:
+                    st.info(mm)
+
+            # ---- ideas
+            st.markdown("#### 🛒 If you have money to invest: stocks that fit your portfolio")
+            st.caption("Looks for stocks below fair value with no warning signs, a score of 60+ and a reliable fair "
+                       "value, that you don't already own. Sectors you lack rank higher; sectors you're heavy in rank lower.")
+            i1, i2, i3 = st.columns([1, 1, 1])
+            amt = i1.number_input("Money to invest now (₹)", 0, 100_000_000, 100_000, 10_000)
+            idea_list = i2.selectbox("Look in", ["Both lists (114)", "Nifty 50", "Large & midcaps (64)"])
+            how_many = i3.slider("How many ideas", 3, 10, 6)
+            have = st.session_state.get("screen")
+            label = "▶ Find stocks to buy" if have is None else "🔄 Re-check the market"
+            if st.button(label):
+                lists = {"Both lists (114)": [UNIVERSE, MIDCAPS], "Nifty 50": [UNIVERSE], "Large & midcaps (64)": [MIDCAPS]}
+                run_screener(pd.concat(lists[idea_list])["symbol"].drop_duplicates().tolist(), 3)
+                have = st.session_state.get("screen")
+            if have is not None:
+                ideas = suggest_buys(have, sw, set(pdf["Symbol"]), amt, n=how_many)
+                if ideas.empty:
+                    st.info("Nothing passes all the checks right now. That's useful too: no need to force a purchase. "
+                            "An index fund is a sensible place for money while you wait.")
+                else:
+                    ideas = ideas.assign(Call=ideas["Call"])
+                    cols = ["Company", "Sector", "Price", "Fair value", "Upside %", "Buy below", "Score", "Call",
+                            "Why it fits", "Suggested amount", "Shares"]
+                    st.dataframe(ideas[cols].style.format({"Price": "₹{:,.0f}", "Fair value": "₹{:,.0f}",
+                                 "Upside %": "{:+.1f}", "Buy below": "₹{:,.0f}", "Score": "{:.0f}",
+                                 "Suggested amount": "₹{:,.0f}"}, na_rep="—"), hide_index=True, width="stretch")
+                    st.caption(f"Market checked {st.session_state['screen_time']:%d %b %Y %H:%M} IST. Money is split "
+                               "equally as a starting point. Open each in 'Check a stock' for its buying plan, and "
+                               "check governance (pledging, auditor) before buying.")
+
+
 # ---------------------------------------------------------------- tab 2: find bargains
 with tab_screen:
     st.markdown("### Find stocks trading below fair value")
@@ -338,56 +570,7 @@ with tab_screen:
         symbols = pd.concat(parts)["symbol"].drop_duplicates().tolist()
 
     if st.button(f"▶ Check {len(symbols)} stocks", type="primary"):
-        snaps, failed = {}, []
-        bar = st.progress(0.0, text="Fetching data…")
-        get_benchmark()
-        with ThreadPoolExecutor(max_workers=max_workers) as ex:
-            futs = {ex.submit(get_snapshot, x): x for x in symbols}
-            for i, f in enumerate(as_completed(futs), 1):
-                x = futs[f]
-                try:
-                    sn = f.result()
-                    if sn.error:
-                        failed.append(x)
-                    else:
-                        snaps[x] = sn
-                except Exception:
-                    failed.append(x)
-                bar.progress(i / len(symbols), text=f"Fetched {i}/{len(symbols)}")
-        bar.empty()
-
-        first = {x: analyze(sn, Governance(), params) for x, sn in snaps.items()}
-        pe_rows = [(r["metrics"]["sector"], r["metrics"]["pe"]) for r in first.values()
-                   if "metrics" in r and r["metrics"].get("pe") and 0 < r["metrics"]["pe"] < 150]
-        sector_pe = (pd.DataFrame(pe_rows, columns=["sector", "pe"]).groupby("sector")["pe"].median().to_dict()
-                     if pe_rows else {})
-        st.session_state["sector_pe"] = sector_pe
-
-        rows = []
-        for x, sn in snaps.items():
-            r = analyze(sn, Governance(), params, sector_pe.get(sn.info.get("sector")))
-            if "error" in r:
-                failed.append(x)
-                continue
-            m, rec, sc, v = r["metrics"], r["rec"], r["score"], r["valuation"]
-            hist = sorted(g for g in (m.get("eps_cagr"), m.get("pat_cagr"), m.get("revenue_cagr")) if g is not None)
-            fv, eb = rec.get("fair_value"), rec.get("entry_price")
-            ck, cl = friendly(rec["verdict"])
-            rows.append({"Symbol": x, "Company": m["name"], "Sector": m["sector"], "Price": m["price"],
-                         "Fair value": fv, "Upside %": None if rec.get("upside") is None else rec["upside"] * 100,
-                         "Buy below": eb, "Call": f"{LIGHT[ck][1]} {cl}",
-                         "Below fair value": bool(fv and m["price"] <= fv),
-                         "Below buy price": bool(eb and m["price"] <= eb),
-                         "Price implies growth %": None if v.get("implied_growth") is None else v["implied_growth"] * 100,
-                         "Past growth %": hist[len(hist) // 2] * 100 if hist else None,
-                         "P/E": m.get("pe"), "Hist P/E": m.get("hist_pe_median"),
-                         "Sector P/E": sector_pe.get(m["sector"]), "ROE %": None if m.get("roe") is None else m["roe"] * 100,
-                         "RSI": m.get("rsi"), "Score": sc["total"], "Verdict": rec["verdict"],
-                         "Quality": m.get("quality", False), "Red flags": len(rec.get("flags", [])),
-                         "Fair value uncertain": bool(v.get("warning"))})
-        st.session_state["screen"] = pd.DataFrame(rows)
-        st.session_state["screen_failed"] = failed
-        st.session_state["screen_time"] = datetime.now(IST)
+        run_screener(symbols, max_workers)
 
     df = st.session_state.get("screen")
     if df is not None and not df.empty:

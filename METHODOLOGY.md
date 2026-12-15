@@ -65,3 +65,21 @@ price is fair value itself, because such businesses rarely trade at a deep disco
 * Quarterly shareholding changes (FII/DII/MF), pledging, order book, contingent liabilities and auditor remarks
   are not in free data. Enter governance items manually on the stock page.
 * Scores are a decision aid, not a validated predictor of returns. This is not investment advice.
+
+### 4. Portfolio review (My portfolio tab)
+| Signal | When |
+|---|---|
+| 🔴 **Review for exit** | Framework verdict is AVOID: red flags (pledge > 25%, auditor concern, interest cover < 1.5) or score < 55 |
+| 🟠 **Trim** | The stock is over 15% of your portfolio, or the price is 40%+ above fair value (60%+ when the fair value is uncertain) |
+| 🟢 **Add more** | Price at or below the buy price, no warning signs, and under 10% of the portfolio |
+| 🟡 **Hold, review** | No fair value can be estimated (negative profits or cash flow) |
+| 🔵 **Hold** | Everything else |
+
+**Tax estimate if sold today:** gains on listed shares held 12 months or less are taxed at 20% (STCG); held longer,
+12.5% (LTCG) with the first ₹1.25 lakh of long-term gains per person per year tax-free. Surcharge and 4% cess are extra.
+Rates as per Budget 2026-27; check the latest rules before selling.
+
+**Buy ideas for your portfolio:** stocks below fair value with no warning signs, score 60+, a reliable fair value, and
+not already held. Ranking = upside (capped at 60%) + sector fit (+15 for a sector you don't own, +7 if under 10%,
+−25 if over 30%) + score bonus + 5 for quality businesses. At most 2 per sector; sectors over 30% are skipped when there
+are enough alternatives. Money is split equally as a starting point.

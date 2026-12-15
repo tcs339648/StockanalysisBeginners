@@ -6,6 +6,8 @@ A Streamlit app that scores Indian stocks with a 71-factor framework. It tells y
 * **Estimated fair value** from earnings, DCF and book-value methods
 * **A weighted 0–100 scorecard**: financials, valuation, moat, governance, growth, debt/cash flow, technicals
 * **A value screener** that lists Nifty 50 (or your own list) stocks trading at a good valuation today
+* **My portfolio**: upload your broker's holdings file for Hold / Add / Trim / Exit signals, tax estimates,
+  sector mix, and buy ideas that fit what you already own
 
 Data: Yahoo Finance via `yfinance`. It is free, needs no API key, and prices can lag NSE by a few minutes.
 
@@ -38,6 +40,8 @@ analyzer/metrics.py    Factor calculations (CAGR, ROE, ROCE, FCF, RSI, MACD, DMA
 analyzer/valuation.py  Intrinsic value (earnings, DCF, book value)
 analyzer/scoring.py    Weighted scorecard + governance inputs
 analyzer/recommend.py  Buy / wait / avoid logic and tranche plan
+analyzer/explain.py    Plain-English summary, glossary, investment plan
+analyzer/portfolio.py  Holdings file reader, portfolio signals, buy ideas
 data/nifty50.csv       Screener universe (edit to add your own lists)
 tests/test_offline.py  Offline test with synthetic data
 METHODOLOGY.md         Shown inside the app
